@@ -4,13 +4,21 @@
 
 ```
 cloud-build\
-  .github\workflows\build-client.yml              # 云端流水线（已修好，见下）
+  .github\workflows\build-client.yml              # 只编客户端
+  .github\workflows\build-all.yml                  # 客户端 + 被控端（推荐）
+  patches\custom_all.patch                        # 客户端全量定制（含 DPI 修复），替代下面一堆
+  patches\client_no_update.patch                  # 客户端不再检查更新
+  patches\host_no_update.patch                    # 被控端彻底去掉自动升级（重点）
   patches\default_credentials.patch              # 默认凭据自动登录
-  patches\ui_full_custom.patch                   # 完整 8 项 UI 定制（推荐，替代下面那个）
+  patches\ui_full_custom.patch                   # 完整 8 项 UI 定制（已并入 custom_all）
   patches\ui_tabs_hide_management.patch          # 旧版第 1 批（仅 tab 显隐，已废弃）
   .gitattributes                                 # 强制 patch / yml 用 LF 签出
   一步一步操作指南.md                            # 从建仓库到拿 exe 的完整命令
 ```
+
+> **当前推荐的一行命令**：
+> `python cloud-api.py run "custom_all.patch,client_no_update.patch,host_no_update.patch"`
+> （配合 `ASPIA_WORKFLOW=build-all.yml`，一次产出客户端 + 被控端两个 exe）
 
 > **第一步请看 `一步一步操作指南.md`**。本目录已初始化成 git 仓库（`main` 分支 + 首笔提交），你只需要建远端仓库、关联、push、点按钮。
 
