@@ -1,0 +1,187 @@
+name: build custom Aspia client + host (v3.3.5, Windows ARM64)
+
+# Native ARM64 build on GitHub's windows-11-arm runner.
+# Produces ARM64 binaries of both aspia_client.exe and aspia_host.exe
+# (+ aspia_credentials.dll), with the same custom patches as the x64 build.
+#
+# Upstream Aspia v3.3.5 already ships the "local-win-arm64" CMake preset
+# (VCPKG_TARGET_TRIPLET=arm64-windows-static), so no source changes are needed
+# to target Windows on ARM64.
+on:
+  workflow_dispatch:
+    inputs:
+      patch_file:
+        description: 'Patch filename(s) under patches/, comma separated. Use "none" for vanilla 3.3.5'
+        required: false
+        default: 'custom_all.patch,client_no_update.patch,host_no_update.patch'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    # Native Windows 11 ARM64 (4 vCPU / 16 GB / 14 GB SSD), VS2022 with
+    # VC.Tools.ARM64, WDK, Windows 11 SDK, CMake and Ninja preinstalled.
+    runs-on: windows-11-arm
+    timeout-minutes: 360
+    env:
+      PATCH_FILE: ${{ inputs.patch_file || 'custom_all.patch,client_no_update.patch,host_no_update.patch' }}
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-bincache
+      VCPKG_DOWNLOADS: ${{ github.workspace }}\vcpkg-downloads
+      CACHE_KEY: vcpkg-aspia-335-arm64-static-${{ github.run_id }}
+
+    steps:
+      - name: Checkout helper files
+        uses: actions/checkout@v4
+        with:
+          path: custom
+
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: pwsh
+        run: |
+          git config --global 'url.https://github.com/.insteadOf' 'git@github.com:'
+          git config --global core.autocrlf false
+
+      - name: Checkout Aspia v3.3.5
+        uses: actions/checkout@v4
+        with:
+          repository: dchapyshev/aspia
+          ref: v3.3.5
+          submodules: false
+          path: aspia
+
+      - name: Prepare cache dirs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DOWNLOADS | Out-Null
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            vcpkg-bincache
+            vcpkg-downloads
+          key: ${{ env.CACHE_KEY }}
+          restore-keys: vcpkg-aspia-335-arm64-static-
+
+      # vcvarsall.bat arm64 sets up the native ARM64 MSVC toolchain.
+      - name: MSVC ARM64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+
+      - name: Normalize line endings before patching
+        shell: pwsh
+        working-directory: aspia
+        run: git checkout-index -a -f
+
+      - name: Init vcpkg4aspia submodule and bootstrap
+        shell: pwsh
+        working-directory: aspia
+        run: |
+          git submodule update --init --recursive
+          .\vcpkg4aspia\bootstrap-vcpkg.bat
+
+      # vcpkg4aspia only ships arm64-windows-static under triplets/community/,
+      # without the ASPIA /volatileMetadata- tweak present in x64-windows-static
+      # (needed by clang-cl when building libyuv for Windows on ARM). Install
+      # the matching triplet explicitly so ARM64 uses the same port settings.
+      - name: Install ARM64 static triplet
+        shell: pwsh
+        working-directory: aspia
+        run: |
+          $triplet = @(
+            'set(VCPKG_TARGET_ARCHITECTURE arm64)',
+            'set(VCPKG_CRT_LINKAGE static)',
+            'set(VCPKG_LIBRARY_LINKAGE static)',
+            '',
+            'if(NOT PORT STREQUAL "libyuv")',
+            '    set(VCPKG_CXX_FLAGS_RELEASE "${VCPKG_CXX_FLAGS_RELEASE} /volatileMetadata-")',
+            '    set(VCPKG_C_FLAGS_RELEASE "${VCPKG_C_FLAGS_RELEASE} /volatileMetadata-")',
+            'endif()'
+          ) -join "`n"
+          [System.IO.File]::WriteAllText('vcpkg4aspia\triplets\arm64-windows-static.cmake', $triplet + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content 'vcpkg4aspia\triplets\arm64-windows-static.cmake'
+
+      - name: Apply custom patch
+        shell: pwsh
+        working-directory: aspia
+        run: |
+          if ($env:PATCH_FILE -eq 'none' -or [string]::IsNullOrWhiteSpace($env:PATCH_FILE)) {
+            Write-Host 'No patch requested, building vanilla 3.3.5'
+            exit 0
+          }
+          foreach ($name in ($env:PATCH_FILE -split '[,;\s]+' | Where-Object { $_ })) {
+            $patch = Join-Path $env:GITHUB_WORKSPACE "custom\patches\$name"
+            if (-not (Test-Path $patch)) { throw "Patch not found: $patch" }
+            $text = [System.IO.File]::ReadAllText($patch) -replace "`r`n", "`n"
+            [System.IO.File]::WriteAllText($patch, $text, (New-Object System.Text.UTF8Encoding($false)))
+            git apply --check --verbose $patch
+            if ($LASTEXITCODE -ne 0) { throw "git apply --check failed: $name" }
+            git apply --verbose $patch
+            if ($LASTEXITCODE -ne 0) { throw "git apply failed: $name" }
+            Write-Host "Applied $name"
+          }
+
+      # CMAKE_SYSTEM_NAME / CMAKE_SYSTEM_PROCESSOR are set explicitly because
+      # the default cmake.exe on windows-11-arm can be an x64 binary running
+      # under emulation, which would otherwise make CMake detect AMD64 and
+      # produce x64 binaries on an ARM64 runner.
+      - name: Configure (ARM64)
+        shell: pwsh
+        working-directory: aspia
+        run: cmake --preset local-win-arm64 -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64
+
+      - name: Persist vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            vcpkg-bincache
+            vcpkg-downloads
+          key: ${{ env.CACHE_KEY }}
+
+      - name: Reclaim disk space
+        shell: pwsh
+        run: |
+          foreach ($p in @('aspia\vcpkg4aspia\buildtrees', 'aspia\vcpkg4aspia\packages')) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Get-PSDrive C | Select-Object Used, Free
+
+      - name: Build aspia_client (Release, ARM64)
+        shell: pwsh
+        working-directory: aspia
+        run: cmake --build builds/local-win-arm64 --config Release --target aspia_client
+
+      - name: Upload client
+        uses: actions/upload-artifact@v4
+        with:
+          name: aspia-client-3.3.5-arm64-custom
+          path: aspia/builds/**/aspia_client.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build aspia_host + aspia_credentials (Release, ARM64)
+        shell: pwsh
+        working-directory: aspia
+        run: cmake --build builds/local-win-arm64 --config Release --target aspia_host aspia_credentials
+
+      - name: Show build outputs
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path aspia\builds -Recurse -Include aspia_client.exe,aspia_host.exe,aspia_credentials.dll -ErrorAction SilentlyContinue |
+            Select-Object FullName, Length
+
+      - name: Upload host
+        uses: actions/upload-artifact@v4
+        with:
+          name: aspia-host-3.3.5-arm64-custom
+          path: |
+            aspia/builds/**/aspia_host.exe
+            aspia/builds/**/aspia_credentials.dll
+          if-no-files-found: error
+          retention-days: 30
