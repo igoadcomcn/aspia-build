@@ -1,0 +1,12 @@
+diff --git a/source/base/debug.cc b/source/base/debug.cc
+--- a/source/base/debug.cc
++++ b/source/base/debug.cc
+@@ -56,7 +56,7 @@ void debugBreak()
+ #endif // Q_CC_*
+ 
+ #elif defined(Q_PROCESSOR_ARM_64)
+-    asm("brk 0");
++    __debugbreak();
+ #elif defined(Q_PROCESSOR_ARM_32)
+     asm("break 2");
+ #else // Q_PROCESSOR_*
