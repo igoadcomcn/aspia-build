@@ -105,6 +105,43 @@ jobs:
           [System.IO.File]::WriteAllText('vcpkg4aspia\triplets\arm64-windows-static.cmake', $triplet + "`n", (New-Object System.Text.UTF8Encoding($false)))
           Get-Content 'vcpkg4aspia\triplets\arm64-windows-static.cmake'
 
+      # Aspia v3.3.5 pins vcpkg4aspia@3bfb0ca, whose libyuv neon-detect.diff
+      # still leaves the AArch64 NEON/SVE block under libyuv's "if(NOT MSVC)".
+      # The libyuv portfile forces clang-cl (MSVC=TRUE, CMAKE_C_COMPILER_ID=Clang),
+      # so that whole block is skipped: yuv_neon64/yuv_sve are never built and
+      # LIBYUV_DISABLE_NEON/SVE are never defined, while row.h enables
+      # HAS_*_NEON/SVE2 for __aarch64__ -> 249 LNK2019 unresolved externals.
+      # Upstream vcpkg4aspia master fixed the guard; apply the same one-line
+      # fix to the diff. This changes libyuv's vcpkg ABI so only libyuv rebuilds.
+      - name: Fix libyuv NEON detection for clang-cl (ARM64)
+        shell: pwsh
+        working-directory: aspia
+        run: |
+          $diff = 'vcpkg4aspia\ports\libyuv\neon-detect.diff'
+          $text = [System.IO.File]::ReadAllText($diff).Replace("`r`n", "`n")
+          if (-not $text.Contains('@@ -102,20 +102,39 @@')) { throw 'Unexpected libyuv neon-detect.diff; cannot patch' }
+          if ($text.Contains('CMAKE_C_COMPILER_ID STREQUAL "Clang"')) {
+            Write-Host 'libyuv neon-detect.diff already fixed'
+            exit 0
+          }
+          $marker = "+++ b/CMakeLists.txt`n"
+          $idx = $text.IndexOf($marker)
+          if ($idx -lt 0) { throw 'Cannot locate diff file header' }
+          $insertAt = $idx + $marker.Length
+          $hunk = @(
+            '@@ -92,6 +92,6 @@'
+            ' set(LOONGARCH64 1)'
+            ' endif()'
+            '-if(NOT MSVC)'
+            '+if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL "Clang")'
+            ' string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" arch_lowercase)'
+            ' if(arch_lowercase MATCHES "^arm" AND NOT arch_lowercase STREQUAL "arm64")'
+            ' # Enable Arm Neon kernels.'
+          ) -join "`n"
+          $patched = $text.Substring(0, $insertAt) + $hunk + "`n" + $text.Substring($insertAt)
+          [System.IO.File]::WriteAllText($diff, $patched, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content $diff -TotalCount 12
+
       - name: Apply custom patch
         shell: pwsh
         working-directory: aspia
