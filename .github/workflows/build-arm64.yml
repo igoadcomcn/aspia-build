@@ -112,35 +112,36 @@ jobs:
       # LIBYUV_DISABLE_NEON/SVE are never defined, while row.h enables
       # HAS_*_NEON/SVE2 for __aarch64__ -> 249 LNK2019 unresolved externals.
       # Upstream vcpkg4aspia master fixed the guard; apply the same one-line
-      # fix to the diff. This changes libyuv's vcpkg ABI so only libyuv rebuilds.
+      # fix from the portfile right after vcpkg extracts the libyuv source.
+      # This changes libyuv's vcpkg ABI so only libyuv rebuilds.
       - name: Fix libyuv NEON detection for clang-cl (ARM64)
         shell: pwsh
         working-directory: aspia
         run: |
-          $diff = 'vcpkg4aspia\ports\libyuv\neon-detect.diff'
-          $text = [System.IO.File]::ReadAllText($diff).Replace("`r`n", "`n")
-          if (-not $text.Contains('@@ -102,20 +102,39 @@')) { throw 'Unexpected libyuv neon-detect.diff; cannot patch' }
-          if ($text.Contains('CMAKE_C_COMPILER_ID STREQUAL "Clang"')) {
-            Write-Host 'libyuv neon-detect.diff already fixed'
-            exit 0
-          }
-          $marker = "+++ b/CMakeLists.txt`n"
-          $idx = $text.IndexOf($marker)
-          if ($idx -lt 0) { throw 'Cannot locate diff file header' }
-          $insertAt = $idx + $marker.Length
-          $hunk = @(
-            '@@ -92,6 +92,6 @@'
-            ' set(LOONGARCH64 1)'
-            ' endif()'
-            '-if(NOT MSVC)'
-            '+if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL "Clang")'
-            ' string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" arch_lowercase)'
-            ' if(arch_lowercase MATCHES "^arm" AND NOT arch_lowercase STREQUAL "arm64")'
-            ' # Enable Arm Neon kernels.'
+          $pf = 'vcpkg4aspia\ports\libyuv\portfile.cmake'
+          $text = [System.IO.File]::ReadAllText($pf).Replace("`r`n", "`n")
+          $anchor = 'vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS'
+          if (-not $text.Contains($anchor)) { throw 'Unexpected libyuv portfile.cmake; cannot patch' }
+          if ($text.Contains('_aspia_cml')) { Write-Host 'libyuv portfile already fixed'; exit 0 }
+          $snippet = @(
+            '# ASPIA ARM64: allow clang-cl through the libyuv AArch64 NEON/SVE block.'
+            'file(READ "${SOURCE_PATH}/CMakeLists.txt" _aspia_cml)'
+            'string(FIND "${_aspia_cml}" "string(TOLOWER \"\${CMAKE_SYSTEM_PROCESSOR}\" arch_lowercase)" _aspia_marker)'
+            'if(_aspia_marker GREATER 0)'
+            '    string(SUBSTRING "${_aspia_cml}" 0 ${_aspia_marker} _aspia_head)'
+            '    string(REGEX REPLACE "if\\(NOT MSVC\\)[ \t\r\n]*$" "if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL \"Clang\")\n" _aspia_head "${_aspia_head}")'
+            '    if(NOT _aspia_head MATCHES "CMAKE_C_COMPILER_ID STREQUAL")'
+            '        message(FATAL_ERROR "ASPIA: failed to patch libyuv NEON guard")'
+            '    endif()'
+            '    string(SUBSTRING "${_aspia_cml}" ${_aspia_marker} -1 _aspia_tail)'
+            '    file(WRITE "${SOURCE_PATH}/CMakeLists.txt" "${_aspia_head}${_aspia_tail}")'
+            '    message(STATUS "ASPIA: fixed libyuv NEON guard for clang-cl on ARM64")'
+            'endif()'
+            ''
           ) -join "`n"
-          $patched = $text.Substring(0, $insertAt) + $hunk + "`n" + $text.Substring($insertAt)
-          [System.IO.File]::WriteAllText($diff, $patched, (New-Object System.Text.UTF8Encoding($false)))
-          Get-Content $diff -TotalCount 12
+          $patched = $text.Replace($anchor, $snippet + $anchor)
+          [System.IO.File]::WriteAllText($pf, $patched, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content $pf -TotalCount 30
 
       - name: Apply custom patch
         shell: pwsh
